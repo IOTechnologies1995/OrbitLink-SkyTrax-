@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">OrbitLink</string>
+    <string name="nav_orbit">Orbit</string>
+    <string name="nav_align">Dish Align</string>
+    <string name="nav_alerts">Alerts</string>
+    <string name="nav_catalog">Satellites</string>
+    <string name="night_sky_mode">Night Sky Mode</string>
+    <string name="daylight_mode">Daylight Mode</string>
+    <string name="toggle_theme_desc">Toggle night sky dark mode</string>
+    <string name="sync_tle_desc">Sync live orbital elements</string>
+    <string name="observer_location_desc">Configure observer coordinates</string>
+    <string name="alert_channel_name">Global Positioning &amp; Pass Alerts</string>
+    <string name="alert_channel_desc">Alerts for overhead satellite passes, GNSS DOP changes, and geofence entries</string>
+</resources>

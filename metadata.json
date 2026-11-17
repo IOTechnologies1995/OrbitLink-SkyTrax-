@@ -1,0 +1,6 @@
+{
+  "name": "OrbitLink",
+  "description": "Real-time satellite tracker with live orbital visualization, global positioning alerts, and interactive dish alignment.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
