@@ -1,6 +1,11 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
+import org.json.JSONObject
+import java.net.URL
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -98,6 +103,23 @@ fun OrbitScreen(
     onDismissAlertBanner: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var weather by remember { mutableStateOf(false) }
+    var weatherText by remember { mutableStateOf("Loading weather…") }
+    LaunchedEffect(weather, state.observer) {
+        if (weather) {
+            while (true) {
+                weatherText = withContext(Dispatchers.IO) {
+                    try {
+                        val url = URL("https://api.open-meteo.com/v1/forecast?latitude=${state.observer.latitudeDeg}&longitude=${state.observer.longitudeDeg}&current=precipitation,rain,snowfall,cloud_cover")
+                        val connection = url.openConnection().apply { connectTimeout = 10000; readTimeout = 10000 }
+                        val current = JSONObject(connection.getInputStream().bufferedReader().use { it.readText() }).getJSONObject("current")
+                        "Home weather: ${current.getDouble("precipitation")} mm precipitation · ${current.getInt("cloud_cover")}% cloud · ${current.getString("time")} UTC · Open-Meteo"
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { "Home weather unavailable" }
+                }
+                delay(600000)
+            }
+        }
+    }
     var horizon by remember { mutableStateOf(false) }
     var follow by remember { mutableStateOf(false) }
     var night by remember { mutableStateOf(true) }
@@ -195,6 +217,7 @@ fun OrbitScreen(
             FilterChip(horizon, { horizon = !horizon }, { Text("Horizon") })
             FilterChip(follow, { follow = !follow }, { Text("Lock") })
             FilterChip(night, { night = !night }, { Text("Night") })
+            FilterChip(weather, { weather = !weather }, { Text("Weather") })
             OutlinedButton(onClick = { follow = false; zoom = 1f; reset++ }) { Text("Home") }
             OutlinedButton(onClick = { zoom = (zoom / 1.25f).coerceIn(1f, 8f) }) { Text("−") }
             OutlinedButton(onClick = { zoom = (zoom * 1.25f).coerceIn(1f, 8f) }) { Text("+") }
@@ -225,6 +248,7 @@ fun OrbitScreen(
                         telemetryList = filteredTelemetry,
                         selectedNoradId = state.selectedNoradId,
                         orbitRing3D = state.orbitRing3D,
+                        solarSubPoint = state.solarSubPoint,
                         observer = state.observer,
                         isDarkMode = state.isDarkMode,
                         zoom = zoom, onZoom = { zoom = it }, reset = reset, follow = follow, onManual = { follow = false }, night = night,
@@ -232,6 +256,9 @@ fun OrbitScreen(
                     )
                 }
 
+                if (weather) Surface(modifier = Modifier.align(Alignment.BottomCenter).padding(8.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f), shape = RoundedCornerShape(8.dp)) {
+                    Text(weatherText + "\nWeather context only; not measured RF signal", modifier = Modifier.padding(8.dp), style = MaterialTheme.typography.labelSmall)
+                }
                 // Subtle Top-Left Legend Overlay
                 Surface(
                     shape = RoundedCornerShape(8.dp),
@@ -802,6 +829,7 @@ private fun Globe3DCanvas(
     telemetryList: List<SatelliteTelemetry>,
     selectedNoradId: Int,
     orbitRing3D: List<OrbitPoint3D>,
+    solarSubPoint: Pair<Double, Double>,
     observer: ObserverLocation,
     isDarkMode: Boolean,
     zoom: Float, onZoom: (Float) -> Unit, reset: Int, follow: Boolean, onManual: () -> Unit, night: Boolean,
@@ -914,6 +942,17 @@ private fun Globe3DCanvas(
             style = Stroke(width = 2f)
         )
 
+        if (night) {
+            val (sunLat, sunLon) = solarSubPoint
+            val (sx, sy, sz) = latLonToUnit(sunLat, sunLon)
+            for (lat in -87..87 step 6) for (lon in -177..177 step 6) {
+                val (ux, uy, uz) = latLonToUnit(lat.toDouble(), lon.toDouble())
+                val p = project3D(ux, uy, uz)
+                if (p.third > 0.05 && ux * sx + uy * sy + uz * sz < 0) {
+                    drawCircle(Color.Black.copy(alpha = 0.22f), radius * 0.045f, Offset(p.first, p.second))
+                }
+            }
+        }
         // Latitude / Longitude wireframe
         for (lat in -60..60 step 30) {
             var prev: Triple<Float, Float, Double>? = null
