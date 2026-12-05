@@ -5,7 +5,12 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -93,12 +98,17 @@ fun OrbitScreen(
     onDismissAlertBanner: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val filteredTelemetry = remember(state.telemetryList, state.selectedCategoryFilter) {
+    var horizon by remember { mutableStateOf(false) }
+    var follow by remember { mutableStateOf(false) }
+    var night by remember { mutableStateOf(true) }
+    var zoom by remember { mutableFloatStateOf(1f) }
+    var reset by remember { mutableStateOf(0) }
+    val filteredTelemetry = remember(state.telemetryList, state.selectedCategoryFilter, horizon) {
         if (state.selectedCategoryFilter == null) {
             state.telemetryList
         } else {
             state.telemetryList.filter { it.satellite.category == state.selectedCategoryFilter }
-        }
+        }.filter { !horizon || it.isAboveHorizon }
     }
     val selectedTel = state.selectedTelemetry
 
@@ -181,6 +191,14 @@ fun OrbitScreen(
             }
         }
 
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FilterChip(horizon, { horizon = !horizon }, { Text("Horizon") })
+            FilterChip(follow, { follow = !follow }, { Text("Lock") })
+            FilterChip(night, { night = !night }, { Text("Night") })
+            OutlinedButton(onClick = { follow = false; zoom = 1f; reset++ }) { Text("Home") }
+            OutlinedButton(onClick = { zoom = (zoom / 1.25f).coerceIn(1f, 8f) }) { Text("−") }
+            OutlinedButton(onClick = { zoom = (zoom * 1.25f).coerceIn(1f, 8f) }) { Text("+") }
+        }
         // Main Real-Time Orbit Canvas
         Surface(
             shape = RoundedCornerShape(16.dp),
@@ -199,6 +217,7 @@ fun OrbitScreen(
                         observer = state.observer,
                         solarSubPoint = state.solarSubPoint,
                         isDarkMode = state.isDarkMode,
+                        zoom = zoom, onZoom = { zoom = it }, reset = reset, follow = follow, onManual = { follow = false }, night = night,
                         onSelectSatellite = onSelectSatellite
                     )
                 } else {
@@ -208,6 +227,7 @@ fun OrbitScreen(
                         orbitRing3D = state.orbitRing3D,
                         observer = state.observer,
                         isDarkMode = state.isDarkMode,
+                        zoom = zoom, onZoom = { zoom = it }, reset = reset, follow = follow, onManual = { follow = false }, night = night,
                         onSelectSatellite = onSelectSatellite
                     )
                 }
@@ -529,9 +549,22 @@ private fun GroundTrack2DCanvas(
     observer: ObserverLocation,
     solarSubPoint: Pair<Double, Double>,
     isDarkMode: Boolean,
+    zoom: Float, onZoom: (Float) -> Unit, reset: Int, follow: Boolean, onManual: () -> Unit, night: Boolean,
     onSelectSatellite: (Int) -> Unit
 ) {
     val textMeasurer = rememberTextMeasurer()
+    var pan by remember { mutableStateOf(Offset.Zero) }
+    val latestTelemetry by rememberUpdatedState(telemetryList)
+    val latestZoom by rememberUpdatedState(zoom)
+    val select by rememberUpdatedState(onSelectSatellite)
+    val zoomChange by rememberUpdatedState(onZoom)
+    val manual by rememberUpdatedState(onManual)
+    val target = if (follow) telemetryList.find { it.satellite.noradId == selectedNoradId } else null
+    LaunchedEffect(reset, observer) { pan = Offset.Zero }
+    val centerLon = target?.longitudeDeg ?: observer.longitudeDeg
+    val centerLat = target?.latitudeDeg ?: observer.latitudeDeg
+    val lon by rememberUpdatedState(centerLon)
+    val lat by rememberUpdatedState(centerLat)
     val cyan = MaterialTheme.colorScheme.primary
     val bgColor = if (isDarkMode) Color(0xFF04070A) else Color(0xFFF3F7FA)
     val landFill = if (isDarkMode) Color(0xFF131A22) else Color(0xFFD9E2EA)
@@ -545,22 +578,29 @@ private fun GroundTrack2DCanvas(
     Canvas(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(telemetryList) {
+            .pointerInput(Unit) {
+                detectTransformGestures { _, delta, scale, _ ->
+                    manual(); pan += delta; zoomChange((latestZoom * scale).coerceIn(1f, 8f))
+                }
+            }
+            .pointerInput(Unit) {
                 detectTapGestures { tapOffset ->
                     val w = size.width.toFloat()
                     val h = size.height.toFloat()
                     var closestId: Int? = null
                     var bestDist = 72f
-                    telemetryList.forEach { tel ->
+                    latestTelemetry.forEach { tel ->
                         val px = ((tel.longitudeDeg + 180.0) / 360.0 * w).toFloat()
                         val py = ((90.0 - tel.latitudeDeg) / 180.0 * h).toFloat()
-                        val d = hypot(tapOffset.x - px, tapOffset.y - py)
+                        val tx = (px - ((lon + 180.0) / 360.0 * w).toFloat()) * latestZoom + w / 2 + pan.x
+                        val ty = (py - ((90.0 - lat) / 180.0 * h).toFloat()) * latestZoom + h / 2 + pan.y
+                        val d = hypot(tapOffset.x - tx, tapOffset.y - ty)
                         if (d < bestDist) {
                             bestDist = d
                             closestId = tel.satellite.noradId
                         }
                     }
-                    closestId?.let(onSelectSatellite)
+                    closestId?.let(select)
                 }
             }
     ) {
@@ -572,6 +612,8 @@ private fun GroundTrack2DCanvas(
         fun lonToX(lon: Double): Float = ((lon + 180.0) / 360.0 * w).toFloat()
         fun latToY(lat: Double): Float = ((90.0 - lat) / 180.0 * h).toFloat()
 
+        clipRect {
+        withTransform({ translate(w / 2 + pan.x - lonToX(centerLon) * zoom, h / 2 + pan.y - latToY(centerLat) * zoom); scale(zoom, zoom, Offset.Zero) }) {
         // Graticule grid
         for (lon in -150..150 step 30) {
             val x = lonToX(lon.toDouble())
@@ -622,7 +664,7 @@ private fun GroundTrack2DCanvas(
                 val lonRad = Math.toRadians(lonDeg)
                 val cosZenith = sin(latRad) * sin(sunLatRad) +
                     cos(latRad) * cos(sunLatRad) * cos(lonRad - sunLonRad)
-                if (cosZenith < 0.0) {
+                if (night && cosZenith < 0.0) {
                     drawRect(
                         color = nightShade,
                         topLeft = Offset(c * cellW, r * cellH),
@@ -750,6 +792,8 @@ private fun GroundTrack2DCanvas(
                 drawCircle(color = dotColor, radius = 4.2f, center = Offset(sx, sy))
             }
         }
+        }
+        }
     }
 }
 
@@ -760,11 +804,19 @@ private fun Globe3DCanvas(
     orbitRing3D: List<OrbitPoint3D>,
     observer: ObserverLocation,
     isDarkMode: Boolean,
+    zoom: Float, onZoom: (Float) -> Unit, reset: Int, follow: Boolean, onManual: () -> Unit, night: Boolean,
     onSelectSatellite: (Int) -> Unit
 ) {
     val textMeasurer = rememberTextMeasurer()
-    var yawDeg by remember { mutableFloatStateOf((-observer.longitudeDeg).toFloat()) }
-    var pitchDeg by remember { mutableFloatStateOf((observer.latitudeDeg * 0.6).toFloat()) }
+    var yawDeg by remember { mutableFloatStateOf(observer.longitudeDeg.toFloat()) }
+    var pitchDeg by remember { mutableFloatStateOf(observer.latitudeDeg.toFloat()) }
+    val latestZoom by rememberUpdatedState(zoom)
+    val zoomChange by rememberUpdatedState(onZoom)
+    val manual by rememberUpdatedState(onManual)
+    val select by rememberUpdatedState(onSelectSatellite)
+    val target = telemetryList.find { it.satellite.noradId == selectedNoradId }
+    LaunchedEffect(reset, observer) { yawDeg = observer.longitudeDeg.toFloat(); pitchDeg = observer.latitudeDeg.toFloat() }
+    LaunchedEffect(follow, target?.latitudeDeg, target?.longitudeDeg) { if (follow && target != null) { yawDeg = target.longitudeDeg.toFloat(); pitchDeg = target.latitudeDeg.toFloat() } }
 
     val cyan = MaterialTheme.colorScheme.primary
     val bgColor = if (isDarkMode) Color(0xFF020407) else Color(0xFFF2F6FA)
@@ -781,13 +833,14 @@ private fun Globe3DCanvas(
         modifier = Modifier
             .fillMaxSize()
             .pointerInput(Unit) {
-                detectDragGestures { change, dragAmount ->
-                    change.consume()
-                    yawDeg = (yawDeg + dragAmount.x * 0.35f) % 360f
-                    pitchDeg = (pitchDeg + dragAmount.y * 0.35f).coerceIn(-85f, 85f)
+                detectTransformGestures { _, dragAmount, scale, _ ->
+                    manual()
+                    yawDeg = (yawDeg + dragAmount.x * 180f / size.width.coerceAtLeast(1)) % 360f
+                    pitchDeg = (pitchDeg + dragAmount.y * 180f / size.height.coerceAtLeast(1)).coerceIn(-89f, 89f)
+                    zoomChange((latestZoom * scale).coerceIn(1f, 8f))
                 }
             }
-            .pointerInput(telemetryList) {
+            .pointerInput(Unit) {
                 detectTapGestures { tap ->
                     var bestId: Int? = null
                     var bestDist = 72f
@@ -798,13 +851,13 @@ private fun Globe3DCanvas(
                             bestId = id
                         }
                     }
-                    bestId?.let(onSelectSatellite)
+                    bestId?.let(select)
                 }
             }
     ) {
         val cx = size.width / 2f
         val cy = size.height / 2f
-        val radius = (minOf(size.width, size.height) * 0.31f).coerceAtLeast(80f)
+        val radius = (minOf(size.width, size.height) * 0.31f).coerceAtLeast(80f) * zoom
 
         drawRect(color = bgColor)
 
@@ -824,8 +877,8 @@ private fun Globe3DCanvas(
 
             // Map ECEF: x1 -> right, y1 -> depth, z1 -> up
             val screenX = x1
-            val screenY = -z1 * cosPitch + y1 * sinPitch
-            val depth = y1 * cosPitch + z1 * sinPitch
+            val screenY = -z1 * cosPitch - y1 * sinPitch
+            val depth = -y1 * cosPitch + z1 * sinPitch
             return Triple(
                 cx + (screenX * radius).toFloat(),
                 cy + (screenY * radius).toFloat(),
@@ -950,7 +1003,7 @@ private fun Globe3DCanvas(
             val surfProj = project3D(ux, uy, uz)
             val occluded = satProj.third < 0.0 && hypot(satProj.first - cx, satProj.second - cy) < radius
 
-            projectedSats.add(tel.satellite.noradId to Offset(satProj.first, satProj.second))
+            if (!occluded) projectedSats.add(tel.satellite.noradId to Offset(satProj.first, satProj.second))
             val isSelected = tel.satellite.noradId == selectedNoradId
             if (isSelected) {
                 drawLine(
